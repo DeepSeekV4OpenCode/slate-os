@@ -24,6 +24,11 @@ right-click it and choose **“Open the selected URL”**.
 Press **F1** (or **Ctrl+Alt+T**) for a full-screen terminal. Exit or detach
 `tmux` to get the browser back.
 
+**Download:** prebuilt ISOs are attached to the
+[releases](https://github.com/DeepSeekV4OpenCode/slate-os/releases) — pick
+`slate-0.1-amd64.iso` for 64-bit machines (BIOS and UEFI) and
+`slate-0.1-i386.iso` for 32-bit ones (BIOS only).
+
 ---
 
 ## What is in the box
@@ -149,7 +154,9 @@ live system. On machines with Secure Boot, turn Secure Boot off first (the ISO
 is not signed).
 
 Minimum realistic hardware: **x86 CPU, 1 GB RAM, 4 GB USB stick**. 512 MB boots
-but WebKit will be painful. The 32-bit ISO uses the non-PAE `686` kernel, so
+but WebKit will be painful. Measured on the final amd64 image with 1 GB and the
+start page open: ~460 MB in use, ~500 MB available, zram untouched — 2 GB is
+the comfortable setting. The 32-bit ISO uses the non-PAE `686` kernel, so
 CPUs without PAE work; Debian 12 itself still needs an i686-class CPU (no
 486/586).
 
