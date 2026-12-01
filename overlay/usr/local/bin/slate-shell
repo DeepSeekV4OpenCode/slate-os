@@ -1,0 +1,503 @@
+#!/usr/bin/python3
+"""Slate browser shell.
+
+A full-screen WebKit view with one small URL bar and one rule:
+
+    left-clicking a link never navigates.
+    right-click a link, then choose "Open the selected URL".
+
+There is no tab bar, no bookmarks, no extensions, no menu.
+F1 / Ctrl+Alt+T hides the browser and opens the terminal.
+"""
+
+import os
+import subprocess
+import sys
+import threading
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GLib, Gtk
+
+try:
+    gi.require_version("WebKit2", "4.1")
+except ValueError:
+    gi.require_version("WebKit2", "4.0")
+from gi.repository import WebKit2
+
+sys.path.insert(0, "/usr/local/lib/slate")
+from uri import normalize_url  # noqa: E402
+
+HOME_PAGE = "file:///usr/share/slate/home.html"
+TERMINAL = "/usr/local/bin/slate-terminal"
+
+XTERM = [
+    "xterm",
+    "-fullscreen",
+    "-fa", "DejaVu Sans Mono",
+    "-fs", "11",
+    "-bg", "#0b0b0b",
+    "-fg", "#e8e8e8",
+    "-e", TERMINAL,
+]
+
+# Blocks left/middle click activation of anchors in every frame. Runs before
+# page scripts so SPA-style link handlers never see the event. Right-click
+# (button 2) is left alone: that is how links are opened.
+CLICK_GUARD = r"""
+(function () {
+    if (window.__slateClickGuard) { return; }
+    window.__slateClickGuard = true;
+
+    function anchorFrom(node) {
+        while (node && node.nodeType === 1) {
+            if (node.tagName === 'A' && node.hasAttribute('href')) {
+                return node;
+            }
+            node = node.parentNode;
+        }
+        return null;
+    }
+
+    function block(event) {
+        if (event.button !== 0 && event.button !== 1) {
+            return;
+        }
+        if (anchorFrom(event.target)) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }
+    }
+
+    document.addEventListener('pointerdown', block, true);
+    document.addEventListener('mousedown', block, true);
+    document.addEventListener('click', block, true);
+    document.addEventListener('auxclick', block, true);
+})();
+"""
+
+CSS = b"""
+window {
+    background-color: #000000;
+}
+.urlbar {
+    background-color: #0d0d0d;
+    padding: 5px 8px;
+    border-bottom: 1px solid #1f1f1f;
+}
+.urlbar entry {
+    background-color: #171717;
+    color: #f0f0f0;
+    border: 1px solid #2a2a2a;
+    border-radius: 5px;
+    padding: 5px 9px;
+    font-family: "DejaVu Sans";
+    font-size: 11pt;
+}
+.urlbar entry:focus {
+    border-color: #3d5a80;
+}
+.loadbar {
+    background-color: #000000;
+}
+.loadbar trough {
+    background-color: #000000;
+    min-height: 2px;
+    border: none;
+}
+.loadbar progress {
+    background-color: #8ab4f8;
+    min-height: 2px;
+    border: none;
+}
+"""
+
+
+class SlateWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Slate")
+        self.set_wmclass("slate", "Slate")
+        self.set_decorated(False)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_type_hint(Gdk.WindowTypeHint.NORMAL)
+
+        screen = Gdk.Screen.get_default()
+        if screen is not None:
+            self.set_default_size(screen.get_width(), screen.get_height())
+            self.move(0, 0)
+
+        self._term_proc = None
+        self._pulse_id = None
+        self._menu = None
+
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.add(self.box)
+
+        self._build_urlbar()
+        self._build_webview()
+
+        self.connect("destroy", self._on_destroy)
+        self.connect("key-press-event", self._on_key_press)
+        self.fullscreen()
+        self.show_all()
+
+        self.progress.set_opacity(0.0)
+        # Start ready for typing: the first thing most people do is enter an
+        # address. Enter hands focus to the page.
+        self.entry.grab_focus()
+        self.load_home()
+
+    # ------------------------------------------------------------------ UI --
+
+    def _build_urlbar(self):
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        bar.get_style_context().add_class("urlbar")
+        bar.set_size_request(-1, 38)
+
+        self.entry = Gtk.Entry()
+        self.entry.set_placeholder_text("Type a URL and press Enter")
+        self.entry.set_hexpand(True)
+        self.entry.set_activates_default(False)
+        self.entry.connect("activate", self._on_entry_activate)
+        self.entry.connect("key-press-event", self._on_entry_key_press)
+        bar.pack_start(self.entry, True, True, 0)
+        self.box.pack_start(bar, False, False, 0)
+
+        self.progress = Gtk.ProgressBar()
+        self.progress.set_size_request(-1, 2)
+        self.progress.get_style_context().add_class("loadbar")
+        self.box.pack_start(self.progress, False, False, 0)
+
+    def _build_webview(self):
+        self.webview = WebKit2.WebView()
+        self.webview.set_hexpand(True)
+        self.webview.set_vexpand(True)
+
+        try:
+            self.webview.get_context().set_cache_model(
+                WebKit2.CacheModel.DOCUMENT_VIEWER
+            )
+        except Exception:
+            pass
+
+        settings = self.webview.get_settings()
+        try:
+            settings.set_hardware_acceleration_policy(
+                WebKit2.HardwareAccelerationPolicy.ON_DEMAND
+            )
+        except Exception:
+            pass
+        try:
+            settings.set_javascript_can_open_windows_automatically(False)
+        except Exception:
+            pass
+        try:
+            settings.set_enable_page_cache(True)
+        except Exception:
+            pass
+        try:
+            settings.set_enable_developer_extras(
+                os.environ.get("SLATE_DEV") == "1"
+            )
+        except Exception:
+            pass
+
+        self.webview.connect("decide-policy", self._on_decide_policy)
+        self.webview.connect("context-menu", self._on_context_menu)
+        self.webview.connect("create", self._on_create)
+        self.webview.connect("load-changed", self._on_load_changed)
+        self.webview.connect("notify::uri", self._on_uri_changed)
+
+        self._install_click_guard()
+        self.box.pack_start(self.webview, True, True, 0)
+
+    def _install_click_guard(self):
+        try:
+            script = WebKit2.UserScript.new(
+                CLICK_GUARD,
+                WebKit2.UserContentInjectedFrames.ALL_FRAMES,
+                WebKit2.UserScriptInjectionTime.START,
+                [],
+                [],
+            )
+            self.webview.get_user_content_manager().add_script(script)
+        except Exception as exc:
+            # Older 4.0 typelibs may not expose UserScript; the FINISHED
+            # injection below still covers most pages.
+            print("slate: click guard at start failed: %s" % exc, file=sys.stderr)
+
+    def _inject_click_guard(self):
+        try:
+            self.webview.run_javascript(CLICK_GUARD, None, None, None)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------- browser --
+
+    def load_home(self):
+        if not self.entry.has_focus():
+            self.entry.set_text("")
+        if os.path.exists(HOME_PAGE[7:]):
+            self.webview.load_uri(HOME_PAGE)
+        else:
+            self.webview.load_uri("about:blank")
+
+    def open_url(self, url):
+        url = normalize_url(url)
+        if not url:
+            return
+        self.webview.load_uri(url)
+        self.webview.grab_focus()
+
+    # --------------------------------------------------------------- entry --
+
+    def _on_entry_activate(self, entry):
+        text = entry.get_text()
+        if not text.strip():
+            self.load_home()
+            self.webview.grab_focus()
+            return
+        self.open_url(text)
+
+    def _on_entry_key_press(self, entry, event):
+        if event.keyval == Gdk.KEY_Escape:
+            # _sync_entry() deliberately does nothing while the entry is
+            # focused, so restore the current address explicitly.
+            uri = self.webview.get_uri() or ""
+            self.entry.set_text("" if uri == HOME_PAGE else uri)
+            self.webview.grab_focus()
+            return True
+        return False
+
+    def _on_uri_changed(self, view, _pspec):
+        self._sync_entry()
+
+    def _sync_entry(self):
+        if self.entry.has_focus():
+            return
+        uri = self.webview.get_uri() or ""
+        if uri == HOME_PAGE:
+            uri = ""
+        self.entry.set_text(uri)
+
+    def focus_url(self):
+        self.entry.grab_focus()
+        self.entry.select_region(0, -1)
+
+    # -------------------------------------------------------------- policy --
+
+    def _on_decide_policy(self, _view, decision, decision_type):
+        if decision_type == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
+            try:
+                navigation = decision.get_navigation_action()
+            except Exception:
+                return False
+            if navigation is None:
+                return False
+            if navigation.get_navigation_type() == WebKit2.NavigationType.LINK_CLICKED:
+                decision.ignore()
+                return True
+            return False
+
+        if decision_type == WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION:
+            # No tabs, no popups: drop every request for a new window.
+            decision.ignore()
+            return True
+
+        return False
+
+    def _on_create(self, _view, _navigation_action):
+        # Returning None means WebKit does not create a second view.
+        return None
+
+    # ------------------------------------------------------- context menu ---
+
+    def _on_context_menu(self, _view, _menu, event, hit_test):
+        if hit_test is None or not hit_test.context_is_link():
+            return True
+        uri = hit_test.get_link_uri()
+        if not uri or uri.lower().startswith("javascript:"):
+            return True
+
+        item = Gtk.MenuItem(label="Open the selected URL")
+        item.connect("activate", self._open_selected, uri)
+
+        menu = Gtk.Menu()
+        menu.append(item)
+        menu.show_all()
+
+        try:
+            menu.popup_at_pointer(event)
+        except Exception:
+            # GTK < 3.22 fallback.
+            menu.popup(None, None, None, None, 0, Gtk.get_current_event_time())
+
+        # Keep a reference so the menu is not collected while visible.
+        self._menu = menu
+        return True
+
+    def _open_selected(self, _item, uri):
+        self._menu = None
+        self.open_url(uri)
+
+    # -------------------------------------------------------------- loading --
+
+    def _on_load_changed(self, _view, event):
+        if event == WebKit2.LoadEvent.STARTED:
+            self.progress.set_opacity(1.0)
+            if self._pulse_id is None:
+                self._pulse_id = GLib.timeout_add(120, self._pulse)
+        elif event == WebKit2.LoadEvent.FINISHED:
+            # There is no FAILED load event in WebKitGTK; failures also end
+            # with FINISHED.
+            if self._pulse_id is not None:
+                GLib.source_remove(self._pulse_id)
+                self._pulse_id = None
+            self.progress.set_fraction(0.0)
+            self.progress.set_opacity(0.0)
+            self._inject_click_guard()
+
+    def _pulse(self):
+        self.progress.pulse()
+        return True
+
+    # ------------------------------------------------------------- keyboard --
+
+    def _on_key_press(self, _widget, event):
+        ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+        alt = bool(event.state & Gdk.ModifierType.MOD1_MASK)
+        shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
+        key = event.keyval
+
+        if ctrl and alt and key in (Gdk.KEY_t, Gdk.KEY_T):
+            self.toggle_terminal()
+            return True
+
+        if key == Gdk.KEY_F1:
+            self.toggle_terminal()
+            return True
+
+        if ctrl and key in (Gdk.KEY_l, Gdk.KEY_L):
+            self.focus_url()
+            return True
+
+        if key == Gdk.KEY_F6:
+            self.focus_url()
+            return True
+
+        if alt and key == Gdk.KEY_Left:
+            if self.webview.can_go_back():
+                self.webview.go_back()
+            return True
+
+        if alt and key == Gdk.KEY_Right:
+            if self.webview.can_go_forward():
+                self.webview.go_forward()
+            return True
+
+        if key == Gdk.KEY_F5 or (ctrl and key in (Gdk.KEY_r, Gdk.KEY_R)):
+            self.webview.reload()
+            return True
+
+        if ctrl and shift and key in (Gdk.KEY_q, Gdk.KEY_Q):
+            self.destroy()
+            return True
+
+        if ctrl and key in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
+            self._zoom(+0.1)
+            return True
+
+        if ctrl and key in (Gdk.KEY_minus, Gdk.KEY_KP_Subtract):
+            self._zoom(-0.1)
+            return True
+
+        if ctrl and key in (Gdk.KEY_0, Gdk.KEY_KP_0):
+            self.webview.set_zoom_level(1.0)
+            return True
+
+        return False
+
+    def _zoom(self, delta):
+        level = min(3.0, max(0.4, self.webview.get_zoom_level() + delta))
+        self.webview.set_zoom_level(level)
+
+    # ------------------------------------------------------------- terminal --
+
+    def toggle_terminal(self):
+        if self._term_proc is not None:
+            return
+
+        try:
+            proc = subprocess.Popen(
+                XTERM,
+                cwd=os.path.expanduser("~"),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
+        except OSError as exc:
+            self._show_error("Could not start the terminal", str(exc))
+            return
+
+        self._term_proc = proc
+        self.hide()
+        threading.Thread(
+            target=self._watch_terminal, args=(proc,), daemon=True
+        ).start()
+
+    def _watch_terminal(self, proc):
+        proc.wait()
+        GLib.idle_add(self._restore_after_terminal)
+
+    def _restore_after_terminal(self):
+        self._term_proc = None
+        self.show_all()
+        self.fullscreen()
+        self.present()
+        self.webview.grab_focus()
+        return False
+
+    # ---------------------------------------------------------------- misc --
+
+    def _show_error(self, title, detail):
+        dialog = Gtk.MessageDialog(
+            transient_for=self,
+            modal=True,
+            message_type=Gtk.MessageType.ERROR,
+            buttons=Gtk.ButtonsType.CLOSE,
+            text=title,
+        )
+        dialog.format_secondary_text(detail)
+        dialog.run()
+        dialog.destroy()
+
+    def _on_destroy(self, _widget):
+        if self._term_proc is not None and self._term_proc.poll() is None:
+            try:
+                self._term_proc.terminate()
+            except OSError:
+                pass
+        Gtk.main_quit()
+
+
+def install_css():
+    provider = Gtk.CssProvider()
+    provider.load_from_data(CSS)
+    screen = Gdk.Screen.get_default()
+    if screen is not None:
+        Gtk.StyleContext.add_provider_for_screen(
+            screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+
+
+def main():
+    install_css()
+    SlateWindow()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slate</title>
+<style>
+    html, body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        color: #d8d8d8;
+        font-family: "DejaVu Sans", sans-serif;
+    }
+    body {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 100vh;
+    }
+    main {
+        width: min(640px, 86vw);
+        padding: 2rem 0;
+    }
+    h1 {
+        margin: 0 0 .25rem;
+        font-size: 3.2rem;
+        font-weight: 300;
+        letter-spacing: .32em;
+        color: #f2f2f2;
+    }
+    .tag {
+        margin: 0 0 2.4rem;
+        color: #6f6f6f;
+        font-size: .95rem;
+        letter-spacing: .04em;
+    }
+    p {
+        line-height: 1.65;
+        font-size: .98rem;
+        color: #bdbdbd;
+    }
+    .rule {
+        margin: 2rem 0;
+        padding: 1rem 1.2rem;
+        border-left: 2px solid #8ab4f8;
+        background: #0d0d0d;
+        color: #d0d0d0;
+    }
+    .rule strong { color: #f2f2f2; font-weight: 600; }
+    table {
+        width: 100%;
+        margin-top: 2.2rem;
+        border-collapse: collapse;
+        font-size: .9rem;
+        color: #a8a8a8;
+    }
+    td { padding: .32rem 0; vertical-align: top; }
+    td.k {
+        width: 11rem;
+        color: #e6e6e6;
+        font-family: "DejaVu Sans Mono", monospace;
+        font-size: .84rem;
+        white-space: nowrap;
+    }
+    .foot {
+        margin-top: 2.6rem;
+        color: #5e5e5e;
+        font-size: .82rem;
+    }
+</style>
+</head>
+<body>
+<main>
+    <h1>SLATE</h1>
+    <p class="tag">a terminal and a browser. nothing else.</p>
+
+    <p>Type an address in the bar above and press Enter. There is no search box,
+    no home button, no tabs. Just the page.</p>
+
+    <div class="rule">
+        <strong>Links are read-only.</strong><br>
+        Left-clicking a link does nothing.<br>
+        Right-click a link, then choose <strong>“Open the selected URL”</strong>.
+    </div>
+
+    <table>
+        <tr><td class="k">F1 / Ctrl+Alt+T</td><td>terminal</td></tr>
+        <tr><td class="k">Ctrl+L</td><td>focus the address bar</td></tr>
+        <tr><td class="k">Alt+&larr; / Alt+&rarr;</td><td>back / forward</td></tr>
+        <tr><td class="k">Ctrl+R</td><td>reload</td></tr>
+        <tr><td class="k">Ctrl+Shift+Q</td><td>restart the browser</td></tr>
+    </table>
+
+    <p class="foot">In the terminal: <code>wifi</code> to join a network,
+    <code>off</code> to shut down. <code>exit</code> or <code>Ctrl+B d</code>
+    returns here.</p>
+</main>
+</body>
+</html>

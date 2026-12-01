@@ -1,0 +1,67 @@
+# Slate base packages (Debian 12 bookworm)
+#
+# Deliberately small. No desktop environment, no display manager, no
+# browser suite, no office software. live-build installs dependencies.
+
+# --- live system ---------------------------------------------------------
+live-boot
+live-config
+live-config-systemd
+# live-config only *recommends* user-setup; with --apt-recommends false we
+# must install it or no live user is created and autologin silently fails.
+user-setup
+
+# --- graphics: Xorg + a tiny window manager ------------------------------
+xserver-xorg
+xserver-xorg-legacy
+xserver-xorg-video-all
+xserver-xorg-video-intel
+xserver-xorg-video-qxl
+xserver-xorg-input-all
+xinit
+x11-xserver-utils
+matchbox-window-manager
+libgl1-mesa-dri
+
+# --- terminal ------------------------------------------------------------
+xterm
+tmux
+
+# --- browser (Python + GTK 3 + WebKitGTK 4.1) ----------------------------
+python3
+python3-gi
+gir1.2-gtk-3.0
+gir1.2-webkit2-4.1
+libwebkit2gtk-4.1-0
+bubblewrap
+xdg-dbus-proxy
+fonts-dejavu-core
+fonts-liberation2
+# Real pages are full of CJK text and emoji; without these WebKit draws
+# empty boxes. Both are fontconfig-selected on demand, not loaded at boot.
+fonts-noto-cjk
+fonts-noto-color-emoji
+gstreamer1.0-libav
+gstreamer1.0-alsa
+alsa-utils
+
+# --- session / system basics --------------------------------------------
+ca-certificates
+dbus
+dbus-x11
+libpam-systemd
+systemd-timesyncd
+sudo
+nano
+less
+zram-tools
+firmware-linux-free
+
+# --- networking ----------------------------------------------------------
+network-manager
+wpasupplicant
+wireless-regdb
+iw
+rfkill
+iproute2
+iputils-ping

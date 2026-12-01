@@ -1,0 +1,104 @@
+#!/bin/sh
+#
+# Slate image customisation. Runs inside the live-build chroot.
+#
+set -e
+
+echo "slate: configuring hostname, autologin, X and zram"
+
+# --- identity ------------------------------------------------------------
+echo "slate" > /etc/hostname
+# /etc/hosts is generated at boot by live-config's hostname component;
+# live-build rewrites the file after hooks anyway, so do not write it here.
+cat > /etc/issue <<'EOF'
+Slate 0.1 (Debian bookworm)
+EOF
+
+printf '\nSlate 0.1 - browser + terminal. Type "wifi" to join a network.\n\n' > /etc/motd
+
+# --- timezone / locale ---------------------------------------------------
+ln -sf /usr/share/zoneinfo/UTC /etc/localtime
+echo "UTC" > /etc/timezone
+# C.UTF-8 is built into glibc; no locales package needed.
+echo 'LANG=C.UTF-8' > /etc/default/locale
+grep -q '^LANG=' /etc/environment 2>/dev/null || echo 'LANG=C.UTF-8' >> /etc/environment
+
+# Autologin is handled by live-config's getty generator (username=user on
+# tty1-6). Adding our own getty drop-in here would duplicate ExecStart, so
+# .bash_profile simply runs startx when tty1 comes up.
+
+# --- passwordless sudo for the live user ---------------------------------
+cat > /etc/sudoers.d/90-slate <<'EOF'
+%sudo ALL=(ALL:ALL) NOPASSWD: ALL
+user ALL=(ALL:ALL) NOPASSWD: ALL
+EOF
+chmod 0440 /etc/sudoers.d/90-slate
+
+# --- let the live user start X -------------------------------------------
+mkdir -p /etc/X11
+cat > /etc/X11/Xwrapper.config <<'EOF'
+allowed_users=anybody
+needs_root_rights=auto
+EOF
+
+# --- WebKit's sandbox needs unprivileged user namespaces ------------------
+cat > /etc/sysctl.d/90-slate.conf <<'EOF'
+kernel.unprivileged_userns_clone = 1
+user.max_user_namespaces = 15000
+EOF
+
+# --- zram: compressed swap, 50% of RAM, so WebKit survives small machines
+cat > /etc/default/zramswap <<'EOF'
+ALGO=zstd
+PERCENT=50
+PRIORITY=100
+EOF
+
+# --- services ------------------------------------------------------------
+systemctl enable zramswap.service >/dev/null 2>&1 || true
+systemctl enable NetworkManager.service >/dev/null 2>&1 || true
+systemctl enable systemd-timesyncd.service >/dev/null 2>&1 || true
+systemctl disable NetworkManager-wait-online.service >/dev/null 2>&1 || true
+
+# --- ownership / permissions --------------------------------------------
+# includes.chroot preserves the build user's UID; force root ownership so
+# the live user cannot modify the browser or the skeleton.
+chown -R root:root /usr/local/lib/slate /usr/share/slate /etc/skel
+chown root:root \
+    /usr/local/bin/slate-shell \
+    /usr/local/bin/slate-terminal \
+    /usr/local/bin/slate-wifi \
+    /usr/local/bin/slate-off \
+    /usr/local/bin/slate-reboot \
+    /usr/local/lib/slate/uri.py \
+    /usr/share/slate/home.html \
+    /etc/tmux.conf \
+    /etc/skel/.bashrc \
+    /etc/skel/.bash_profile \
+    /etc/skel/.xinitrc
+chmod 0755 \
+    /usr/local/bin/slate-shell \
+    /usr/local/bin/slate-terminal \
+    /usr/local/bin/slate-wifi \
+    /usr/local/bin/slate-off \
+    /usr/local/bin/slate-reboot
+chmod 0644 \
+    /usr/local/lib/slate/uri.py \
+    /usr/share/slate/home.html \
+    /etc/tmux.conf \
+    /etc/skel/.bashrc \
+    /etc/skel/.bash_profile
+chmod 0755 /etc/skel/.xinitrc
+
+# --- a friendly default for people who land on a text console ------------
+cat > /etc/profile.d/slate-hint.sh <<'EOF'
+# tty1 starts X automatically; the hint is only useful on the other consoles.
+if [ -z "${DISPLAY:-}" ] && [ -z "${SLATE_HINTED:-}" ] && [ -t 1 ] \
+        && [ "$(tty 2>/dev/null)" != "/dev/tty1" ]; then
+    export SLATE_HINTED=1
+    printf '\nSlate text console. Run "startx" for the browser.\n\n'
+fi
+EOF
+chmod 0644 /etc/profile.d/slate-hint.sh
+
+echo "slate: done"

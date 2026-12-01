@@ -1,0 +1,5 @@
+# amd64-only bits: early CPU microcode loading for Intel and AMD.
+# (The 32-bit image skips these; old 32-bit CPUs rarely need them.)
+
+intel-microcode
+amd64-microcode

@@ -1,0 +1,10 @@
+# Common Wi-Fi/Bluetooth firmware. Keeps Slate useful on random laptops.
+# These live in Debian's non-free-firmware archive area.
+
+firmware-iwlwifi
+firmware-realtek
+firmware-atheros
+firmware-brcm80211
+firmware-libertas
+firmware-misc-nonfree
+firmware-amd-graphics
